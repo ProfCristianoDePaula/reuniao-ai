@@ -2,8 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  CheckCircle2,
   FileAudio,
   Layers,
+  Loader2,
   Mic,
   MicOff,
   MonitorSpeaker,
@@ -17,6 +19,7 @@ import {
   Square,
   Trash2,
   Upload,
+  UserCheck,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -32,13 +35,23 @@ import {
   MODALITY_LABELS,
   Participant,
   ProviderSettings,
+  RECORDING_STATUS_LABELS,
   RecordingFile,
+  RecordingUploadStatus,
+  SpeakerVoiceProfile,
   toLocalDateTimeInputValue,
   TranscriptGap,
   TranscriptionConsentRecord,
   TranscriptSegment,
   TranscriptSource,
 } from '../../models/entities';
+import { aiService } from '../../services/aiService';
+import {
+  buildUpdatedVoiceProfile,
+  extractSegmentVoiceSignaturesFromFile,
+  findExistingVoiceProfile,
+  matchVoiceSignature,
+} from '../../services/voiceProfileService';
 import {
   getProviderDescriptor,
   NormalizedTranscriptSegment,
@@ -60,6 +73,7 @@ import {
 } from '../../services/transcription/types';
 import { NoticeBox, TranscriptionStatusText } from '../ui/Common';
 import { ConsentModal } from '../ui/ConsentModal';
+import { LinkSpeakerModal, LinkSpeakerModalResult } from '../ui/LinkSpeakerModal';
 
 interface DraftParticipant {
   tempId: string;
@@ -75,6 +89,11 @@ interface DraftRecordingMeta {
   mimeType: string;
   sizeBytes: number;
   lastModifiedIso: string | null;
+  durationSeconds: number | null;
+  uploadStatus: RecordingUploadStatus;
+  segmentsCount: number;
+  errorMessage?: string;
+  notes: string;
 }
 
 interface DraftSegment {
@@ -90,6 +109,11 @@ interface DraftSegment {
   endMs?: number;
   speakerId?: string;
   capturedAt?: string;
+  voiceSignature?: number[];
+  voiceProfileId?: string;
+  suggestedProfileId?: string;
+  suggestedSpeakerName?: string;
+  suggestedConfidence?: number;
 }
 
 type SessionState = 'idle' | 'connecting' | 'running' | 'paused' | 'finalizing' | 'ended';
@@ -97,8 +121,10 @@ type CaptureMode = 'live_audio' | 'manual_only';
 
 interface NewMeetingViewProps {
   providerSettings: ProviderSettings;
+  voiceProfiles: SpeakerVoiceProfile[];
   activeProviderRuntime: TranscriptionProviderRuntimeState | null;
   onOpenTranscriptionSettings: () => void;
+  onSaveVoiceProfile: (profile: SpeakerVoiceProfile) => Promise<void>;
   onSaveBundle: (bundle: {
     meeting: Meeting;
     participants: Participant[];
@@ -130,8 +156,10 @@ function formatClockTime(iso?: string): string {
 
 export function NewMeetingView({
   providerSettings,
+  voiceProfiles,
   activeProviderRuntime,
   onOpenTranscriptionSettings,
+  onSaveVoiceProfile,
   onSaveBundle,
   onCreatedNavigate,
 }: NewMeetingViewProps) {
@@ -155,9 +183,13 @@ export function NewMeetingView({
   const [pEmail, setPEmail] = useState('');
   const [pDept, setPDept] = useState('');
 
-  // Recording metadata (independent mandatory workflow for Etapa 03B; NEVER stores raw audio)
+  // Recording metadata (independent workflow Etapa 03B; File refs ficam apenas em RAM para upload)
   const [recordings, setRecordings] = useState<DraftRecordingMeta[]>([]);
   const [isDragging, setIsDragging] = useState(false);
+  const pendingFilesMapRef = useRef<Map<string, File>>(new Map());
+  const [uploadConsentOpen, setUploadConsentOpen] = useState(false);
+  const [uploadConsentQueue, setUploadConsentQueue] = useState<string[]>([]);
+  const [linkingSegId, setLinkingSegId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Transcription session state machine (NEVER auto-starts)
@@ -315,25 +347,331 @@ export function NewMeetingView({
     }
   };
 
+  const transcribeQueuedRecording = async (tempId: string) => {
+    const file = pendingFilesMapRef.current.get(tempId);
+    if (!file) {
+      setRecordings((prev) =>
+        prev.map((item) =>
+          item.tempId === tempId
+            ? {
+                ...item,
+                uploadStatus: 'error',
+                errorMessage: 'Arquivo não está mais em memória. Selecione novamente para transcrever.',
+              }
+            : item,
+        ),
+      );
+      return;
+    }
+
+    setRecordings((prev) =>
+      prev.map((item) =>
+        item.tempId === tempId
+          ? { ...item, uploadStatus: 'transcribing', errorMessage: undefined }
+          : item,
+      ),
+    );
+
+    try {
+      const result = await aiService.uploadAndTranscribeRecording({
+        file,
+        provider: providerDesc.id,
+        language: providerSettings.transcriptionLanguage || 'pt-BR',
+        autoDetectLanguage: providerSettings.autoDetectLanguage,
+        meetingId: draftMeetingIdRef.current,
+      });
+
+      // Extrai assinaturas acústicas leves (20 floats) em memória enquanto o File ainda está em RAM
+      const preparedIds = result.segments.map((seg) => ({
+        id: seg.id || createId(),
+        startMs: seg.startMs,
+        endMs: seg.endMs,
+        speakerId: seg.speakerId,
+      }));
+      const signatureMap = await extractSegmentVoiceSignaturesFromFile(file, preparedIds);
+
+      const speakerMap = new Map<string, number>();
+      const nextSegments: DraftSegment[] = result.segments.map((seg, idx) => {
+        const segId = preparedIds[idx].id;
+        const speakerLabel = seg.speakerId
+          ? formatReliableDiarizationLabel(seg.speakerId, speakerMap)
+          : '';
+        const sig = signatureMap.get(segId);
+        const match = matchVoiceSignature(sig, voiceProfiles);
+        return {
+          tempId: segId,
+          speakerName: speakerLabel,
+          participantTempId: null,
+          timestampLabel: formatOptionalMs(seg.startMs),
+          content: seg.text,
+          source: 'uploaded_recording',
+          status: 'final',
+          provider: result.provider,
+          startMs: seg.startMs,
+          endMs: seg.endMs,
+          speakerId: seg.speakerId,
+          capturedAt: result.transcribedAt,
+          ...(sig ? { voiceSignature: sig } : {}),
+          ...(match
+            ? {
+                suggestedProfileId: match.profile.id,
+                suggestedSpeakerName: match.profile.personName,
+                suggestedConfidence: match.confidence,
+              }
+            : {}),
+        };
+      });
+
+      if (nextSegments.length > 0) {
+        setSegments((prev) => [...prev, ...nextSegments]);
+      }
+
+      if (typeof result.durationSeconds === 'number' && result.durationSeconds > 0) {
+        setElapsedSeconds((prev) => (prev === 0 ? result.durationSeconds! : prev));
+      }
+
+      pendingFilesMapRef.current.delete(tempId);
+
+      const summaryNote =
+        nextSegments.length > 0
+          ? `Transcrito via ${providerDesc.name} (${result.model}) — ${nextSegments.length} ${
+              nextSegments.length === 1 ? 'trecho' : 'trechos'
+            }. Áudio bruto não armazenado.`
+          : `Processado via ${providerDesc.name} (${result.model}) sem fala inteligível detectada. Áudio bruto não armazenado.`;
+
+      setRecordings((prev) =>
+        prev.map((item) =>
+          item.tempId === tempId
+            ? {
+                ...item,
+                mimeType: result.mimeType || item.mimeType,
+                durationSeconds: result.durationSeconds,
+                uploadStatus: 'transcribed',
+                segmentsCount: nextSegments.length,
+                errorMessage: undefined,
+                notes: summaryNote,
+              }
+            : item,
+        ),
+      );
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : 'Falha ao enviar ou transcrever o arquivo.';
+      setRecordings((prev) =>
+        prev.map((item) =>
+          item.tempId === tempId
+            ? {
+                ...item,
+                uploadStatus: 'error',
+                errorMessage: message,
+                notes: `Falha na transcrição: ${message}`,
+              }
+            : item,
+        ),
+      );
+    }
+  };
+
+  const runUploadQueue = async (ids: string[]) => {
+    for (const id of ids) {
+      await transcribeQueuedRecording(id);
+    }
+  };
+
   const registerFileMetadata = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     const next: DraftRecordingMeta[] = [];
+    const newIds: string[] = [];
     for (let i = 0; i < fileList.length; i += 1) {
       const f = fileList.item(i);
       if (!f) continue;
-      // Extract ONLY non-binary metadata; File object is discarded immediately
+      const tempId = createId();
+      pendingFilesMapRef.current.set(tempId, f);
+      newIds.push(tempId);
       next.push({
-        tempId: createId(),
+        tempId,
         fileName: f.name,
         mimeType: f.type || 'application/octet-stream',
         sizeBytes: f.size,
         lastModifiedIso: f.lastModified ? new Date(f.lastModified).toISOString() : null,
+        durationSeconds: null,
+        uploadStatus: 'awaiting_server_pipeline',
+        segmentsCount: 0,
+        notes: 'Aguardando confirmação para envio e transcrição em memória.',
       });
     }
+    if (next.length === 0) return;
+
     setRecordings((prev) => [...prev, ...next]);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
+
+    // Se o consentimento já foi confirmado para este provedor nesta sessão, transcreve imediatamente
+    if (consentRecord && consentRecord.providerId === providerDesc.id) {
+      void runUploadQueue(newIds);
+    } else {
+      setUploadConsentQueue((prev) => [...prev, ...newIds]);
+      setUploadConsentOpen(true);
+    }
+  };
+
+  const handleConfirmUploadConsent = () => {
+    const queued = [...uploadConsentQueue];
+    setUploadConsentQueue([]);
+    setUploadConsentOpen(false);
+    setConsentRecord({
+      providerId: providerDesc.id,
+      providerName: `${providerDesc.vendor} — ${providerDesc.name}`,
+      model: providerDesc.id === 'gemini_live' ? 'gemini-3.5-transcribe' : providerDesc.model,
+      confirmedAt: new Date().toISOString(),
+      participantsAuthorized: true,
+    });
+    if (queued.length > 0) {
+      void runUploadQueue(queued);
+    }
+  };
+
+  const handleRequestTranscribeSingle = (tempId: string) => {
+    if (consentRecord && consentRecord.providerId === providerDesc.id) {
+      void transcribeQueuedRecording(tempId);
+    } else {
+      setUploadConsentQueue([tempId]);
+      setUploadConsentOpen(true);
+    }
+  };
+
+  const handleConfirmLinkSpeaker = async (
+    targetSeg: DraftSegment,
+    choice: LinkSpeakerModalResult,
+  ) => {
+    setLinkingSegId(null);
+
+    let resolvedParticipantTempId = choice.participantId;
+    if (!resolvedParticipantTempId && choice.addToMeetingParticipants) {
+      const existingP = participants.find(
+        (p) =>
+          (choice.personEmail &&
+            p.email.trim().toLowerCase() === choice.personEmail.trim().toLowerCase()) ||
+          p.name.trim().toLowerCase() === choice.personName.trim().toLowerCase(),
+      );
+      if (existingP) {
+        resolvedParticipantTempId = existingP.tempId;
+      } else {
+        const newTempId = createId();
+        setParticipants((prev) => [
+          ...prev,
+          {
+            tempId: newTempId,
+            name: choice.personName,
+            role: choice.personRole,
+            email: choice.personEmail,
+            department: choice.personDepartment,
+          },
+        ]);
+        resolvedParticipantTempId = newTempId;
+      }
+    }
+
+    const matchesTarget = (s: DraftSegment) =>
+      s.tempId === targetSeg.tempId ||
+      Boolean(
+        choice.applyToSameSpeakerId && targetSeg.speakerId && s.speakerId === targetSeg.speakerId,
+      );
+
+    const affected = segments.filter(matchesTarget);
+    let savedProfileId: string | undefined;
+
+    if (choice.saveVoicePattern) {
+      const sigs = affected
+        .map((s) => s.voiceSignature)
+        .filter((sig): sig is number[] => Array.isArray(sig) && sig.length > 0);
+      if (sigs.length > 0) {
+        const durationSec = affected.reduce((acc, s) => {
+          if (typeof s.startMs === 'number' && typeof s.endMs === 'number' && s.endMs > s.startMs) {
+            return acc + (s.endMs - s.startMs) / 1000;
+          }
+          return acc;
+        }, 0);
+        const existingProfile = findExistingVoiceProfile(
+          voiceProfiles,
+          choice.personName,
+          choice.personEmail,
+        );
+        const updatedProfile = buildUpdatedVoiceProfile({
+          existing: existingProfile,
+          personName: choice.personName,
+          personEmail: choice.personEmail,
+          personRole: choice.personRole,
+          personDepartment: choice.personDepartment,
+          newSignatures: sigs,
+          addedDurationSeconds: durationSec,
+          sourceProvider: targetSeg.provider,
+          meetingId: draftMeetingIdRef.current,
+          meetingTitle: title.trim() || 'Nova reunião',
+        });
+        if (updatedProfile) {
+          savedProfileId = updatedProfile.id;
+          await onSaveVoiceProfile(updatedProfile);
+        }
+      }
+    }
+
+    setSegments((prev) =>
+      prev.map((s) =>
+        matchesTarget(s)
+          ? {
+              ...s,
+              speakerName: choice.personName,
+              participantTempId: resolvedParticipantTempId,
+              ...(savedProfileId ? { voiceProfileId: savedProfileId } : {}),
+              suggestedProfileId: undefined,
+              suggestedSpeakerName: undefined,
+              suggestedConfidence: undefined,
+            }
+          : s,
+      ),
+    );
+  };
+
+  const handleAcceptSuggestion = async (seg: DraftSegment) => {
+    if (!seg.suggestedSpeakerName) return;
+    const profile = seg.suggestedProfileId
+      ? voiceProfiles.find((vp) => vp.id === seg.suggestedProfileId) ?? null
+      : null;
+    const existingP = participants.find(
+      (p) =>
+        (profile?.personEmail &&
+          p.email.trim().toLowerCase() === profile.personEmail.trim().toLowerCase()) ||
+        p.name.trim().toLowerCase() === seg.suggestedSpeakerName!.trim().toLowerCase(),
+    );
+    await handleConfirmLinkSpeaker(seg, {
+      mode: existingP ? 'existing' : profile ? 'profile' : 'new',
+      participantId: existingP?.tempId ?? null,
+      personName: profile?.personName ?? seg.suggestedSpeakerName,
+      personEmail: profile?.personEmail ?? '',
+      personRole: profile?.personRole ?? '',
+      personDepartment: profile?.personDepartment ?? '',
+      addToMeetingParticipants: !existingP,
+      applyToSameSpeakerId: Boolean(seg.speakerId),
+      saveVoicePattern: Boolean(seg.voiceSignature && seg.voiceSignature.length > 0),
+    });
+  };
+
+  const handleDismissSuggestion = (seg: DraftSegment) => {
+    setSegments((prev) =>
+      prev.map((s) =>
+        s.tempId === seg.tempId ||
+        (seg.speakerId && s.speakerId === seg.speakerId && s.suggestedProfileId === seg.suggestedProfileId)
+          ? {
+              ...s,
+              suggestedProfileId: undefined,
+              suggestedSpeakerName: undefined,
+              suggestedConfidence: undefined,
+            }
+          : s,
+      ),
+    );
   };
 
   const handleRequestStart = () => {
@@ -726,10 +1064,13 @@ export function NewMeetingView({
         fileName: r.fileName,
         mimeType: r.mimeType,
         sizeBytes: r.sizeBytes,
-        durationSeconds: null,
+        durationSeconds: r.durationSeconds,
         lastModifiedIso: r.lastModifiedIso,
-        uploadStatus: 'awaiting_server_pipeline',
-        notes: 'Apenas metadados registrados; áudio bruto não foi armazenado no navegador.',
+        uploadStatus:
+          r.uploadStatus === 'uploading' || r.uploadStatus === 'transcribing'
+            ? 'awaiting_server_pipeline'
+            : r.uploadStatus,
+        notes: r.notes || 'Apenas metadados registrados; áudio bruto não foi armazenado.',
         createdAt: nowIso,
       }));
 
@@ -750,6 +1091,13 @@ export function NewMeetingView({
           ...(typeof s.endMs === 'number' ? { endMs: s.endMs } : {}),
           ...(s.speakerId ? { speakerId: s.speakerId } : {}),
           ...(s.capturedAt ? { capturedAt: s.capturedAt } : {}),
+          ...(s.voiceSignature ? { voiceSignature: s.voiceSignature } : {}),
+          ...(s.voiceProfileId ? { voiceProfileId: s.voiceProfileId } : {}),
+          ...(s.suggestedProfileId ? { suggestedProfileId: s.suggestedProfileId } : {}),
+          ...(s.suggestedSpeakerName ? { suggestedSpeakerName: s.suggestedSpeakerName } : {}),
+          ...(typeof s.suggestedConfidence === 'number'
+            ? { suggestedConfidence: s.suggestedConfidence }
+            : {}),
           orderIndex: idx,
           createdAt: s.capturedAt || nowIso,
           updatedAt: nowIso,
@@ -1507,13 +1855,52 @@ export function NewMeetingView({
                                 </span>
                               )}
                               <span className="text-ink-secondary">{seg.content}</span>
-                              {seg.provider && (
+                              {(seg.provider || seg.voiceProfileId) && (
                                 <span className="block text-[11px] font-mono text-ink-muted mt-0.5">
-                                  {seg.provider} · final
+                                  {seg.provider ? `${seg.provider} · final` : 'manual'}
+                                  {seg.voiceProfileId ? ' · padrão vocal salvo' : ''}
                                 </span>
+                              )}
+                              {seg.suggestedSpeakerName && !seg.participantTempId && (
+                                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] border-l-2 border-accent pl-2 text-ink-secondary">
+                                  <span>
+                                    Voz semelhante a{' '}
+                                    <strong className="text-ink">{seg.suggestedSpeakerName}</strong>
+                                    {typeof seg.suggestedConfidence === 'number'
+                                      ? ` (${Math.round(seg.suggestedConfidence * 100)}%)`
+                                      : ''}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleAcceptSuggestion(seg)}
+                                    className="text-accent-text hover:underline font-medium cursor-pointer"
+                                  >
+                                    Confirmar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDismissSuggestion(seg)}
+                                    className="text-ink-muted hover:text-ink cursor-pointer"
+                                  >
+                                    Ignorar
+                                  </button>
+                                </div>
                               )}
                             </div>
                             <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setLinkingSegId(seg.tempId)}
+                                title="Vincular participante e salvar padrão vocal"
+                                aria-label="Vincular participante à fala"
+                                className={`p-1 cursor-pointer ${
+                                  seg.participantTempId || seg.voiceProfileId
+                                    ? 'text-accent-text hover:text-ink'
+                                    : 'text-ink-muted hover:text-ink'
+                                }`}
+                              >
+                                <UserCheck className="w-3.5 h-3.5" />
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => startEditSegment(seg)}
@@ -1549,18 +1936,19 @@ export function NewMeetingView({
           <section className="border border-line rounded-lg bg-surface p-6 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-base font-semibold text-ink">
-                Importação de gravações
+                Importação e transcrição de gravações
               </h2>
-              <span className="text-xs text-warn font-medium">Etapa 03B</span>
+              <span className="text-xs text-accent-text font-medium">
+                {providerDesc.vendor}
+              </span>
             </div>
 
-            <NoticeBox tone="info" title="Modalidade independente e obrigatória (Etapa 03B)">
-              A importação e transcrição de arquivos pré-gravados (
-              <code className="font-mono text-xs">/api/recordings/upload</code>) permanece como
-              fluxo independente e obrigatório previsto para a <strong>Etapa 03B</strong>, mesmo com
-              o streaming ao vivo ativo. Por enquanto, apenas os <strong>metadados</strong> do
-              arquivo são salvos em <code className="font-mono text-xs">RecordingFile</code> —
-              nenhum áudio bruto é armazenado no navegador.
+            <NoticeBox tone="info" title="Transcrição automática após upload (sem salvar áudio bruto)">
+              Ao selecionar ou arrastar um arquivo, ele é enviado em memória para{' '}
+              <code className="font-mono text-xs">/api/recordings/upload</code> e transcrito
+              automaticamente pelo provedor ativo (<strong>{providerDesc.name}</strong>). Os trechos
+              finais são adicionados à transcrição acima; apenas os <strong>metadados</strong> são
+              salvos em <code className="font-mono text-xs">RecordingFile</code>.
             </NoticeBox>
 
             <div
@@ -1582,10 +1970,11 @@ export function NewMeetingView({
             >
               <Upload className="w-6 h-6 text-ink-muted mx-auto" aria-hidden="true" />
               <p className="mt-2.5 text-sm font-medium text-ink">
-                Arraste arquivos de áudio ou vídeo aqui
+                Arraste arquivos de áudio ou vídeo para transcrever
               </p>
               <p className="mt-1 text-xs text-ink-muted">
-                MP3, WAV, M4A, OGG, WEBM, MP4 · Apenas metadados locais
+                MP3, WAV, M4A, OGG, OPUS, WEBM, FLAC, AAC, MP4 · Até{' '}
+                {providerDesc.id === 'gemini_live' ? '18 MB (Gemini)' : '25 MB'}
               </p>
               <input
                 ref={fileInputRef}
@@ -1599,40 +1988,109 @@ export function NewMeetingView({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="mt-4 px-3.5 py-2 rounded-md border border-line-strong bg-surface-elevated hover:bg-surface-hover text-xs font-medium text-ink whitespace-nowrap cursor-pointer"
+                className="mt-4 px-3.5 py-2 rounded-md bg-accent hover:bg-accent-hover text-xs font-medium text-white whitespace-nowrap cursor-pointer"
               >
-                Selecionar arquivo (metadados)
+                Selecionar e transcrever arquivo
               </button>
             </div>
 
             {recordings.length > 0 && (
               <ul className="divide-y divide-line border-t border-line">
-                {recordings.map((rec) => (
-                  <li key={rec.tempId} className="py-3 flex items-center justify-between gap-3">
-                    <div className="flex items-start gap-2.5 min-w-0">
-                      <FileAudio
-                        className="w-4 h-4 text-accent-text mt-0.5 shrink-0"
-                        aria-hidden="true"
-                      />
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium text-ink truncate">{rec.fileName}</p>
-                        <p className="text-xs text-ink-muted font-mono tabular-nums truncate">
-                          {formatFileSize(rec.sizeBytes)} · {rec.mimeType}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setRecordings((prev) => prev.filter((item) => item.tempId !== rec.tempId))
-                      }
-                      aria-label={`Remover referência ${rec.fileName}`}
-                      className="p-1.5 rounded-md text-ink-muted hover:text-danger hover:bg-surface-hover shrink-0 cursor-pointer"
+                {recordings.map((rec) => {
+                  const isBusy =
+                    rec.uploadStatus === 'uploading' || rec.uploadStatus === 'transcribing';
+                  const hasFileInMemory = pendingFilesMapRef.current.has(rec.tempId);
+                  return (
+                    <li
+                      key={rec.tempId}
+                      className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                     >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </li>
-                ))}
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        {isBusy ? (
+                          <Loader2
+                            className="w-4 h-4 text-accent-text mt-0.5 shrink-0 animate-spin"
+                            aria-hidden="true"
+                          />
+                        ) : rec.uploadStatus === 'transcribed' ? (
+                          <CheckCircle2
+                            className="w-4 h-4 text-ok mt-0.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                        ) : rec.uploadStatus === 'error' ? (
+                          <AlertTriangle
+                            className="w-4 h-4 text-danger mt-0.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <FileAudio
+                            className="w-4 h-4 text-accent-text mt-0.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-sm font-medium text-ink truncate">{rec.fileName}</p>
+                          <p className="text-xs text-ink-muted font-mono tabular-nums truncate">
+                            {formatFileSize(rec.sizeBytes)} · {rec.mimeType}
+                            {rec.durationSeconds !== null
+                              ? ` · ${formatDuration(rec.durationSeconds)}`
+                              : ''}
+                          </p>
+                          <p
+                            className={`text-xs mt-0.5 ${
+                              rec.uploadStatus === 'transcribed'
+                                ? 'text-ok'
+                                : rec.uploadStatus === 'error'
+                                  ? 'text-danger'
+                                  : isBusy
+                                    ? 'text-accent-text'
+                                    : 'text-warn'
+                            }`}
+                          >
+                            {rec.uploadStatus === 'transcribed'
+                              ? rec.segmentsCount > 0
+                                ? `Transcrito · ${rec.segmentsCount} ${
+                                    rec.segmentsCount === 1
+                                      ? 'trecho adicionado'
+                                      : 'trechos adicionados'
+                                  }`
+                                : 'Processado · Nenhuma fala inteligível detectada'
+                              : rec.uploadStatus === 'error' && rec.errorMessage
+                                ? rec.errorMessage
+                                : RECORDING_STATUS_LABELS[rec.uploadStatus]}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {!isBusy &&
+                          hasFileInMemory &&
+                          (rec.uploadStatus === 'error' ||
+                            rec.uploadStatus === 'awaiting_server_pipeline') && (
+                            <button
+                              type="button"
+                              onClick={() => handleRequestTranscribeSingle(rec.tempId)}
+                              className="px-2.5 py-1 rounded-md border border-line-strong bg-surface-elevated hover:bg-surface-hover text-xs font-medium text-ink cursor-pointer whitespace-nowrap"
+                            >
+                              {rec.uploadStatus === 'error' ? 'Tentar novamente' : 'Transcrever'}
+                            </button>
+                          )}
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => {
+                            pendingFilesMapRef.current.delete(rec.tempId);
+                            setRecordings((prev) =>
+                              prev.filter((item) => item.tempId !== rec.tempId),
+                            );
+                          }}
+                          aria-label={`Remover referência ${rec.fileName}`}
+                          className="p-1.5 rounded-md text-ink-muted hover:text-danger hover:bg-surface-hover disabled:opacity-40 shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </section>
@@ -1648,6 +2106,65 @@ export function NewMeetingView({
         onCancel={() => setConsentOpen(false)}
         onConfirm={() => void handleConfirmConsentAndStart()}
       />
+
+      {/* Explicit participant consent modal before uploading pre-recorded audio files */}
+      <ConsentModal
+        open={uploadConsentOpen}
+        provider={providerDesc}
+        sourceMode="file_upload"
+        autoDetectLanguage={providerSettings.autoDetectLanguage}
+        fileSummary={
+          uploadConsentQueue.length === 1
+            ? recordings.find((r) => r.tempId === uploadConsentQueue[0])?.fileName
+            : uploadConsentQueue.length > 1
+              ? `${uploadConsentQueue.length} arquivos selecionados`
+              : undefined
+        }
+        onCancel={() => {
+          setUploadConsentQueue([]);
+          setUploadConsentOpen(false);
+        }}
+        onConfirm={handleConfirmUploadConsent}
+      />
+
+      {/* Link participant + save reusable voice pattern modal */}
+      {(() => {
+        const target = linkingSegId
+          ? segments.find((s) => s.tempId === linkingSegId) ?? null
+          : null;
+        const sameCount = target?.speakerId
+          ? segments.filter((s) => s.speakerId === target.speakerId).length
+          : 1;
+        const diarizedLbl = target?.speakerId
+          ? speakerLabelById.get(target.speakerId) ?? target.speakerId
+          : undefined;
+        return (
+          <LinkSpeakerModal
+            open={Boolean(target)}
+            segmentExcerpt={target?.content ?? ''}
+            currentParticipantId={target?.participantTempId ?? null}
+            currentSpeakerName={target?.speakerName ?? ''}
+            speakerIdLabel={diarizedLbl}
+            sameSpeakerSegmentCount={sameCount}
+            hasVoiceSignature={Boolean(
+              target?.voiceSignature && target.voiceSignature.length > 0,
+            )}
+            participants={participants.map((p) => ({
+              id: p.tempId,
+              name: p.name,
+              role: p.role,
+              email: p.email,
+              department: p.department,
+            }))}
+            voiceProfiles={voiceProfiles}
+            onCancel={() => setLinkingSegId(null)}
+            onConfirm={(choice) => {
+              if (!target) return;
+              void handleConfirmLinkSpeaker(target, choice);
+            }}
+          />
+        );
+      })()}
     </div>
   );
 }

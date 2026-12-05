@@ -69,7 +69,7 @@ Todas as entidades são persistidas no banco `meeting_ai_workspace_db` e relacio
 - `POST /api/ai/embed` — gera embeddings reais via `gemini-embedding-2` (até 64 textos por lote) para busca híbrida vetorial opcional no chat.
 - `POST /api/ai/chat` — chat RAG no servidor recebendo apenas trechos pertinentes e catálogo compacto do escopo, com function calling (`listarReunioes`, `consultarAta`, `consultarAgenda`, `consultarTarefas`) e citações validadas.
 - `POST /api/ai/minutes` — estruturação de ata sempre via modelo Gemini de texto com suporte a JSON Schema (`responseSchema`).
-- `POST /api/recordings/upload` — reservado (`HTTP 501 Not Implemented`).
+- `POST /api/recordings/upload` — upload `multipart/form-data` em memória (até 25 MB; 18 MB inline no Gemini) com transcrição automática pelo provedor ativo (`gemini-3.5-transcribe`, Groq `whisper-large-v3` / `turbo` ou AssemblyAI `v2/transcript` com diarização), sem salvar áudio bruto em disco ou no navegador.
 
 ## Transcrição (Padrão Strategy — `ITranscriptionProvider`)
 
@@ -94,7 +94,6 @@ O sistema **nunca** ativa cobrança, nunca inventa métricas de consumo, nunca s
 
 ## Funcionalidades ainda não implementadas (Roadmap)
 
-- **Etapa 03B (obrigatória e independente):** importação e transcrição de arquivos de áudio/vídeo pré-gravados (`/api/recordings/upload`), disponível de forma independente mesmo com o streaming funcionando.
 - Adaptadores de produção para servidores próprios (`NVIDIA Nemotron` e `Faster-Whisper / RealtimeSTT`).
 - Diarização automática de oradores.
 - Sincronização bidirecional com Google Calendar e Microsoft Outlook.

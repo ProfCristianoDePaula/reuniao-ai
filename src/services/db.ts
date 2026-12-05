@@ -7,12 +7,13 @@ import {
   Participant,
   ProviderSettings,
   RecordingFile,
+  SpeakerVoiceProfile,
   TranscriptSegment,
   WorkspaceSnapshot,
 } from '../models/entities';
 
 const DB_NAME = 'meeting_ai_workspace_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export const STORES = {
   meetings: 'meetings',
@@ -22,6 +23,7 @@ export const STORES = {
   meetingMinutes: 'meeting_minutes',
   actionItems: 'action_items',
   calendarEvents: 'calendar_events',
+  speakerVoiceProfiles: 'speaker_voice_profiles',
   providerSettings: 'provider_settings',
 } as const;
 
@@ -131,6 +133,11 @@ function openDatabase(): Promise<IDBDatabase> {
         store.createIndex('startAt', 'startAt', { unique: false });
       }
 
+      if (!db.objectStoreNames.contains(STORES.speakerVoiceProfiles)) {
+        const store = db.createObjectStore(STORES.speakerVoiceProfiles, { keyPath: 'id' });
+        store.createIndex('personName', 'personName', { unique: false });
+      }
+
       if (!db.objectStoreNames.contains(STORES.providerSettings)) {
         db.createObjectStore(STORES.providerSettings, { keyPath: 'id' });
       }
@@ -233,6 +240,7 @@ export const dbService = {
       meetingMinutes,
       actionItems,
       calendarEvents,
+      voiceProfiles,
       settingsList,
     ] = await Promise.all([
       getAllFromStore<Meeting>(STORES.meetings),
@@ -242,6 +250,7 @@ export const dbService = {
       getAllFromStore<MeetingMinutes>(STORES.meetingMinutes),
       getAllFromStore<ActionItem>(STORES.actionItems),
       getAllFromStore<CalendarEvent>(STORES.calendarEvents),
+      getAllFromStore<SpeakerVoiceProfile>(STORES.speakerVoiceProfiles),
       getAllFromStore<ProviderSettings>(STORES.providerSettings),
     ]);
 
@@ -266,6 +275,7 @@ export const dbService = {
       meetingMinutes,
       actionItems: actionItems.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
       calendarEvents: calendarEvents.sort((a, b) => a.startAt.localeCompare(b.startAt)),
+      voiceProfiles: voiceProfiles.sort((a, b) => a.personName.localeCompare(b.personName, 'pt-BR')),
       providerSettings,
     };
   },
@@ -461,6 +471,11 @@ export const dbService = {
   // CalendarEvent CRUD
   saveCalendarEvent: (event: CalendarEvent) => putRecord(STORES.calendarEvents, event),
   deleteCalendarEvent: (id: string) => deleteRecord(STORES.calendarEvents, id),
+
+  // SpeakerVoiceProfile CRUD (apenas vetores numéricos normalizados — sem áudio bruto)
+  saveVoiceProfile: (profile: SpeakerVoiceProfile) =>
+    putRecord(STORES.speakerVoiceProfiles, profile),
+  deleteVoiceProfile: (id: string) => deleteRecord(STORES.speakerVoiceProfiles, id),
 
   // ProviderSettings (non-secret preferences only)
   saveProviderSettings: (settings: ProviderSettings) =>

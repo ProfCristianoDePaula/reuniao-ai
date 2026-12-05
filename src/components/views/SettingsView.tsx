@@ -1,11 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { Download, PlugZap, RefreshCw, RotateCcw, Save, Trash2 } from 'lucide-react';
+import { AudioWaveform, Download, PlugZap, RefreshCw, RotateCcw, Save, Trash2 } from 'lucide-react';
 import {
   AiProviderMode,
   DEFAULT_PROVIDER_SETTINGS,
   formatDateTimePtBr,
+  formatDuration,
   MeetingModality,
   ProviderSettings,
+  SpeakerVoiceProfile,
   WorkspaceSnapshot,
 } from '../../models/entities';
 import {
@@ -27,6 +29,7 @@ interface SettingsViewProps {
   onRefreshProviders: () => Promise<void>;
   onTestProvider: (providerId: TranscriptionProviderId) => Promise<TranscriptionProviderRuntimeState | null>;
   onSaveSettings: (settings: ProviderSettings) => Promise<void>;
+  onDeleteVoiceProfile: (id: string) => Promise<void>;
   onClearAllData: () => Promise<void>;
   onNotify: (tone: 'success' | 'error' | 'info', text: string) => void;
 }
@@ -41,9 +44,11 @@ export function SettingsView({
   onRefreshProviders,
   onTestProvider,
   onSaveSettings,
+  onDeleteVoiceProfile,
   onClearAllData,
   onNotify,
 }: SettingsViewProps) {
+  const [voiceDeleteTarget, setVoiceDeleteTarget] = useState<SpeakerVoiceProfile | null>(null);
   const current = snapshot.providerSettings;
   const [activeTab, setActiveTab] = useState<SettingsTab>('ai-transcription');
 
@@ -213,16 +218,16 @@ export function SettingsView({
       detail: 'Rotas /api/ai/chat e /api/ai/minutes com modelos Gemini de texto.',
     },
     {
-      label: 'Provedores alternativos (AssemblyAI, Groq, Nemotron, Faster-Whisper)',
-      state: 'Indisponível (não testado)',
-      ok: false,
-      detail: 'Catalogados via padrão Strategy (ITranscriptionProvider) sem simulação nem fallback.',
+      label: 'Provedores alternativos (AssemblyAI, Groq Whisper)',
+      state: 'Implementado',
+      ok: true,
+      detail: 'AssemblyAI STT 3.7 e Groq whisper-large-v3 / turbo prontos via Strategy; Nemotron e Faster-Whisper aguardam servidor próprio.',
     },
     {
-      label: 'Upload de arquivos de gravação no servidor',
-      state: 'Não implementado',
-      ok: false,
-      detail: 'Rota /api/recordings/upload reservada (HTTP 501). Apenas metadados são salvos.',
+      label: 'Upload e transcrição de arquivos gravados',
+      state: 'Implementado',
+      ok: true,
+      detail: 'Rota POST /api/recordings/upload processa áudio/vídeo em memória (até 25 MB; 18 MB no Gemini) e transcreve automaticamente sem salvar áudio bruto.',
     },
     {
       label: 'Sincronização com Google Calendar / Outlook',
@@ -694,6 +699,77 @@ export function SettingsView({
             </ul>
           </section>
 
+          {/* Saved speaker voice patterns (no raw audio stored) */}
+          <section className="border border-line rounded-lg bg-surface p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-ink inline-flex items-center gap-2">
+                  <AudioWaveform className="w-4 h-4 text-accent-text" aria-hidden="true" />
+                  Padrões vocais salvos
+                </h2>
+                <p className="mt-1 text-xs text-ink-secondary">
+                  Assinaturas matemáticas compactas (20 valores normalizados, sem áudio bruto)
+                  criadas quando você vincula um participante a uma fala de áudio enviado. Usadas
+                  apenas para sugerir o nome em futuros áudios — sempre aguardando sua confirmação.
+                </p>
+              </div>
+              <span className="text-xs font-mono tabular-nums text-ink-muted shrink-0">
+                {snapshot.voiceProfiles.length}
+              </span>
+            </div>
+
+            {snapshot.voiceProfiles.length === 0 ? (
+              <p className="text-xs text-ink-muted py-2">
+                Nenhum padrão vocal salvo ainda. Após transcrever um áudio gravado, clique no ícone
+                de vincular participante em uma fala e marque “Guardar padrão vocal”.
+              </p>
+            ) : (
+              <ul className="divide-y divide-line border-t border-line">
+                {snapshot.voiceProfiles.map((vp) => (
+                  <li
+                    key={vp.id}
+                    className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-ink truncate">
+                        {vp.personName}
+                        {vp.personRole ? (
+                          <span className="text-xs font-normal text-ink-muted">
+                            {' '}
+                            · {vp.personRole}
+                          </span>
+                        ) : null}
+                      </p>
+                      <p className="text-xs text-ink-muted font-mono tabular-nums mt-0.5 truncate">
+                        {vp.sampleCount} {vp.sampleCount === 1 ? 'amostra' : 'amostras'}
+                        {vp.totalDurationSeconds > 0
+                          ? ` · ${formatDuration(vp.totalDurationSeconds)} analisados`
+                          : ''}
+                        {vp.lastMeetingTitle ? ` · última: ${vp.lastMeetingTitle}` : ''} ·
+                        atualizado em {formatDateTimePtBr(vp.updatedAt)}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (snapshot.providerSettings.confirmBeforeDelete) {
+                          setVoiceDeleteTarget(vp);
+                        } else {
+                          void onDeleteVoiceProfile(vp.id);
+                        }
+                      }}
+                      aria-label={`Excluir padrão vocal de ${vp.personName}`}
+                      className="px-2.5 py-1.5 rounded-md border border-line-strong text-xs text-ink-secondary hover:text-danger hover:border-danger/40 inline-flex items-center gap-1.5 self-start sm:self-auto shrink-0 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      Excluir
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
           {/* Local data management */}
           <section className="border border-line rounded-lg bg-surface p-6 space-y-4">
             <div>
@@ -702,7 +778,8 @@ export function SettingsView({
                 {snapshot.meetings.length} reuniões · {snapshot.participants.length} participantes ·{' '}
                 {snapshot.transcriptSegments.length} trechos · {snapshot.meetingMinutes.length}{' '}
                 atas · {snapshot.actionItems.length} ações · {snapshot.calendarEvents.length}{' '}
-                eventos · {snapshot.recordingFiles.length} arquivos (metadados)
+                eventos · {snapshot.recordingFiles.length} arquivos (metadados) ·{' '}
+                {snapshot.voiceProfiles.length} padrões vocais
               </p>
             </div>
 
@@ -738,6 +815,26 @@ export function SettingsView({
         onConfirm={() => {
           setClearDialogOpen(false);
           void onClearAllData();
+        }}
+      />
+      <ConfirmDialog
+        open={Boolean(voiceDeleteTarget)}
+        title="Excluir padrão vocal?"
+        description={
+          voiceDeleteTarget
+            ? `O padrão vocal salvo de "${voiceDeleteTarget.personName}" (${voiceDeleteTarget.sampleCount} ${
+                voiceDeleteTarget.sampleCount === 1 ? 'amostra' : 'amostras'
+              }) será removido permanentemente. Reuniões e falas já vinculadas não serão alteradas.`
+            : ''
+        }
+        confirmLabel="Excluir padrão vocal"
+        danger
+        onCancel={() => setVoiceDeleteTarget(null)}
+        onConfirm={() => {
+          if (!voiceDeleteTarget) return;
+          const id = voiceDeleteTarget.id;
+          setVoiceDeleteTarget(null);
+          void onDeleteVoiceProfile(id);
         }}
       />
     </div>

@@ -72,6 +72,29 @@ export interface GeneratedMinutesResult {
   generatedAt: string;
 }
 
+export interface UploadedRecordingSegment {
+  id: string;
+  text: string;
+  startMs?: number;
+  endMs?: number;
+  speakerId?: string;
+}
+
+export interface UploadedRecordingTranscriptionResult {
+  ok: true;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  durationSeconds: number | null;
+  provider: TranscriptionProviderId;
+  model: string;
+  language: string;
+  transcribedAt: string;
+  rawAudioStored: false;
+  segments: UploadedRecordingSegment[];
+  fullText: string;
+}
+
 export class AiApiError extends Error {
   constructor(
     message: string,
@@ -255,5 +278,28 @@ export const aiService = {
       body: JSON.stringify({ providerId }),
     });
     return parseJsonResponse<{ provider: TranscriptionProviderRuntimeState }>(res);
+  },
+
+  async uploadAndTranscribeRecording(params: {
+    file: File;
+    provider: TranscriptionProviderId;
+    language: string;
+    autoDetectLanguage: boolean;
+    meetingId?: string;
+  }): Promise<UploadedRecordingTranscriptionResult> {
+    const form = new FormData();
+    form.append('file', params.file, params.file.name);
+    form.append('provider', params.provider);
+    form.append('language', params.language);
+    form.append('autoDetectLanguage', params.autoDetectLanguage ? 'true' : 'false');
+    if (params.meetingId) {
+      form.append('meetingId', params.meetingId);
+    }
+    const res = await fetch('/api/recordings/upload', {
+      method: 'POST',
+      headers: { Accept: 'application/json' },
+      body: form,
+    });
+    return parseJsonResponse<UploadedRecordingTranscriptionResult>(res);
   },
 };

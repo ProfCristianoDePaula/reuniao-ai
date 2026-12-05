@@ -10,6 +10,7 @@ import {
   Participant,
   ProviderSettings,
   RecordingFile,
+  SpeakerVoiceProfile,
   TranscriptSegment,
   WorkspaceSnapshot,
 } from './models/entities';
@@ -38,6 +39,7 @@ const EMPTY_SNAPSHOT: WorkspaceSnapshot = {
   meetingMinutes: [],
   actionItems: [],
   calendarEvents: [],
+  voiceProfiles: [],
   providerSettings: DEFAULT_PROVIDER_SETTINGS,
 };
 
@@ -279,12 +281,18 @@ export default function App() {
               {section === 'new-meeting' && (
                 <NewMeetingView
                   providerSettings={snapshot.providerSettings}
+                  voiceProfiles={snapshot.voiceProfiles}
                   activeProviderRuntime={
                     transcriptionProviders.find(
                       (p) => p.id === snapshot.providerSettings.transcriptionProvider,
                     ) ?? null
                   }
                   onOpenTranscriptionSettings={() => handleNavigate('settings')}
+                  onSaveVoiceProfile={(profile: SpeakerVoiceProfile) =>
+                    runMutation(async () => {
+                      await dbService.saveVoiceProfile(profile);
+                    }, `Padrão vocal de ${profile.personName} salvo.`)
+                  }
                   onSaveBundle={(bundle) =>
                     runMutation(
                       () => dbService.saveMeetingBundle(bundle),
@@ -378,6 +386,11 @@ export default function App() {
                   onDeleteActionItem={(id: string) =>
                     runMutation(() => dbService.deleteActionItem(id), 'Ação removida.')
                   }
+                  onSaveVoiceProfile={(profile: SpeakerVoiceProfile) =>
+                    runMutation(async () => {
+                      await dbService.saveVoiceProfile(profile);
+                    }, `Padrão vocal de ${profile.personName} salvo.`)
+                  }
                   aiStatus={aiStatus}
                   onNotify={notify}
                 />
@@ -442,6 +455,12 @@ export default function App() {
                     runMutation(async () => {
                       await dbService.saveProviderSettings(settings);
                     }, 'Preferências salvas.')
+                  }
+                  onDeleteVoiceProfile={(id: string) =>
+                    runMutation(
+                      () => dbService.deleteVoiceProfile(id),
+                      'Padrão vocal excluído.',
+                    )
                   }
                   onClearAllData={() =>
                     runMutation(async () => {

@@ -3,19 +3,23 @@ import { ShieldAlert, X } from 'lucide-react';
 import { TranscriptionProviderDescriptor } from '../../models/transcription';
 import { AudioSourceMode } from '../../services/transcription/audioCapture';
 
+export type ConsentSourceMode = AudioSourceMode | 'file_upload';
+
 interface ConsentModalProps {
   open: boolean;
   provider: TranscriptionProviderDescriptor;
-  sourceMode: AudioSourceMode;
+  sourceMode: ConsentSourceMode;
   autoDetectLanguage: boolean;
+  fileSummary?: string;
   onCancel: () => void;
   onConfirm: () => void;
 }
 
-const SOURCE_LABELS: Record<AudioSourceMode, string> = {
+const SOURCE_LABELS: Record<ConsentSourceMode, string> = {
   mic: 'Microfone (getUserMedia)',
   tab: 'Aba compartilhada — somente áudio, sem envio de imagens da tela (getDisplayMedia)',
   both: 'Microfone + Aba compartilhada (mixagem Web Audio com redução de eco; sem imagens da tela)',
+  file_upload: 'Arquivo de gravação importado (envio único em memória via servidor seguro)',
 };
 
 export function ConsentModal({
@@ -23,9 +27,11 @@ export function ConsentModal({
   provider,
   sourceMode,
   autoDetectLanguage,
+  fileSummary,
   onCancel,
   onConfirm,
 }: ConsentModalProps) {
+  const isFileUpload = sourceMode === 'file_upload';
   const [authorized, setAuthorized] = useState(false);
 
   useEffect(() => {
@@ -82,7 +88,11 @@ export function ConsentModal({
           </div>
           <div className="px-4 py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1">
             <dt className="text-ink-muted">Modelo</dt>
-            <dd className="font-mono text-accent-text">{provider.model}</dd>
+            <dd className="font-mono text-accent-text">
+              {isFileUpload && provider.id === 'gemini_live'
+                ? 'gemini-3.5-transcribe'
+                : provider.model}
+            </dd>
           </div>
           <div className="px-4 py-2.5 flex flex-col sm:flex-row sm:justify-between gap-1">
             <dt className="text-ink-muted">Idioma</dt>
@@ -94,13 +104,17 @@ export function ConsentModal({
           </div>
           <div className="px-4 py-2.5 space-y-0.5">
             <dt className="text-ink-muted">Fonte de áudio selecionada</dt>
-            <dd className="text-ink">{SOURCE_LABELS[sourceMode]}</dd>
+            <dd className="text-ink">
+              {SOURCE_LABELS[sourceMode]}
+              {fileSummary ? ` — ${fileSummary}` : ''}
+            </dd>
           </div>
           <div className="px-4 py-2.5 space-y-0.5">
             <dt className="text-ink-muted">Política de retenção</dt>
             <dd className="text-ink-secondary">
-              O áudio PCM 16 kHz é transmitido apenas em memória via servidor seguro. Nenhum áudio
-              bruto é gravado por padrão no navegador ou no servidor.
+              {isFileUpload
+                ? 'O arquivo é enviado ao servidor e mantido apenas em memória durante a transcrição. Nenhum áudio bruto é salvo no navegador ou em disco.'
+                : 'O áudio PCM 16 kHz é transmitido apenas em memória via servidor seguro. Nenhum áudio bruto é gravado por padrão no navegador ou no servidor.'}
             </dd>
           </div>
         </dl>
@@ -116,7 +130,8 @@ export function ConsentModal({
             Confirmo que <strong className="text-ink">todos os participantes</strong> foram
             informados de que o áudio será enviado ao fornecedor{' '}
             <strong className="text-ink">{provider.vendor}</strong> para transcrição e{' '}
-            <strong className="text-ink">autorizaram</strong> esta captura.
+            <strong className="text-ink">autorizaram</strong>{' '}
+            {isFileUpload ? 'este envio.' : 'esta captura.'}
           </span>
         </label>
 
@@ -137,7 +152,7 @@ export function ConsentModal({
             }}
             className="px-4 py-2 rounded-md bg-accent hover:bg-accent-hover disabled:bg-surface disabled:text-ink-muted text-white text-sm font-medium cursor-pointer disabled:cursor-not-allowed"
           >
-            Confirmar e iniciar captura
+            {isFileUpload ? 'Confirmar e transcrever' : 'Confirmar e iniciar captura'}
           </button>
         </div>
       </div>

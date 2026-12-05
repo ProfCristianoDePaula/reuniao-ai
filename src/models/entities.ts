@@ -18,9 +18,19 @@ export type MeetingModality = 'in_person' | 'online' | 'recording_import';
 
 export type MeetingStatus = 'draft' | 'scheduled' | 'in_progress' | 'paused' | 'completed' | 'cancelled';
 
-export type RecordingUploadStatus = 'metadata_only' | 'awaiting_server_pipeline' | 'error';
+export type RecordingUploadStatus =
+  | 'metadata_only'
+  | 'awaiting_server_pipeline'
+  | 'uploading'
+  | 'transcribing'
+  | 'transcribed'
+  | 'error';
 
-export type TranscriptSource = 'manual' | 'imported_text' | 'live_transcription';
+export type TranscriptSource =
+  | 'manual'
+  | 'imported_text'
+  | 'live_transcription'
+  | 'uploaded_recording';
 
 export type ActionItemStatus = 'pending' | 'in_progress' | 'completed' | 'blocked';
 
@@ -106,7 +116,36 @@ export interface TranscriptSegment {
   endMs?: number;
   speakerId?: string;
   capturedAt?: string; // horário real conhecido de recebimento do segmento final
+  /** Assinatura acústica compacta (20 floats normalizados, sem áudio bruto, irreversível). */
+  voiceSignature?: number[];
+  /** ID do SpeakerVoiceProfile vinculado quando o usuário confirmou o participante. */
+  voiceProfileId?: string;
+  /** Sugestão gerada por similaridade acústica (nunca aplicada automaticamente sem confirmação). */
+  suggestedProfileId?: string;
+  suggestedSpeakerName?: string;
+  suggestedConfidence?: number; // 0..1
   orderIndex: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * Padrão acústico reutilizável de um participante para reconhecer e sugerir
+ * automaticamente o nome em futuros áudios. Armazena apenas um vetor numérico
+ * normalizado (20 floats) — nenhum áudio bruto ou blob binário é salvo.
+ */
+export interface SpeakerVoiceProfile {
+  id: string;
+  personName: string;
+  personEmail: string;
+  personRole: string;
+  personDepartment: string;
+  embedding: number[];
+  sampleCount: number;
+  totalDurationSeconds: number;
+  sourceProvider?: TranscriptionProviderId;
+  lastMeetingId: string | null;
+  lastMeetingTitle: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -191,6 +230,7 @@ export interface WorkspaceSnapshot {
   meetingMinutes: MeetingMinutes[];
   actionItems: ActionItem[];
   calendarEvents: CalendarEvent[];
+  voiceProfiles: SpeakerVoiceProfile[];
   providerSettings: ProviderSettings;
 }
 
@@ -235,8 +275,11 @@ export const MINUTES_APPROVAL_LABELS: Record<MinutesApprovalStatus, string> = {
 
 export const RECORDING_STATUS_LABELS: Record<RecordingUploadStatus, string> = {
   metadata_only: 'Somente metadados (sem áudio no navegador)',
-  awaiting_server_pipeline: 'Aguardando pipeline de upload no servidor',
-  error: 'Erro de validação',
+  awaiting_server_pipeline: 'Aguardando envio para transcrição',
+  uploading: 'Enviando arquivo...',
+  transcribing: 'Transcrevendo áudio...',
+  transcribed: 'Transcrito (áudio não armazenado)',
+  error: 'Erro na transcrição',
 };
 
 export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
