@@ -1,0 +1,138 @@
+@import "tailwindcss";
+
+@theme {
+  /* Graphite Dark Palette (60% neutral canvas / 30% structural surfaces / 10% blue-violet accent) */
+  --color-canvas: #0e1014;
+  --color-sidebar: #12151b;
+  --color-surface: #161921;
+  --color-surface-elevated: #1c202a;
+  --color-surface-hover: #212633;
+  --color-line: #252a36;
+  --color-line-strong: #323848;
+
+  /* Ink / Text hierarchy with dark-mode contrast >= 4.5:1 */
+  --color-ink: #eef0f6;
+  --color-ink-secondary: #a8b0c2;
+  --color-ink-muted: #7b8499;
+
+  /* Blue-violet accent (10% budget) */
+  --color-accent: #6c6aff;
+  --color-accent-hover: #5b58f2;
+  --color-accent-soft: rgba(108, 106, 255, 0.14);
+  --color-accent-text: #a5a4ff;
+
+  /* Semantic state colors (always paired with explicit text labels) */
+  --color-ok: #34d399;
+  --color-warn: #f59e0b;
+  --color-danger: #f87171;
+
+  /* Fonts: Plus Jakarta Sans (display) + DM Sans (body) + JetBrains Mono (data/tabular) */
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    font-family: var(--font-sans);
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    letter-spacing: 0.008em;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  button,
+  [role="button"],
+  a,
+  input,
+  select,
+  textarea {
+    transition-property: color, background-color, border-color, opacity, transform;
+    transition-duration: 150ms;
+    transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle dark scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #282d3a;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #394052;
+}
+
+/* Dedicated print/PDF layout for meeting minutes (only active when body has .printing-minutes) */
+.minutes-print-portal {
+  display: none;
+}
+
+@page {
+  size: A4 portrait;
+  margin: 16mm 15mm 18mm 15mm;
+}
+
+@media print {
+  body.printing-minutes {
+    background: #ffffff !important;
+    color: #111827 !important;
+    color-scheme: light !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body.printing-minutes > *:not(.minutes-print-portal) {
+    display: none !important;
+  }
+
+  body.printing-minutes .minutes-print-portal {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    background: #ffffff !important;
+    color: #111827 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+

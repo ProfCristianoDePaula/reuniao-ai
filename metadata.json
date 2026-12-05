@@ -1,0 +1,6 @@
+{
+  "name": "Meeting AI — Assistente Inteligente de Reuniões",
+  "description": "Aplicação web profissional para gestão de reuniões, participantes, pautas, transcrições manuais, atas, planos de ação, agenda e consultas assistidas por IA em runtime seguro de servidor.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
